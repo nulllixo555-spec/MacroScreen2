@@ -1,0 +1,60 @@
+name: Build APK v2
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Localizar projeto
+        run: |
+          echo "=== Arquivos do repositorio ==="
+          find . -path ./.git -prune -o -type f -print | head -60
+          best=""; bt=0
+          while IFS= read -r f; do
+            t=$(git log -1 --format=%ct -- "$f")
+            if [ "${t:-0}" -ge "$bt" ]; then bt=${t:-0}; best="$f"; fi
+          done < <(find . -path ./.git -prune -o -type f -iname '*.zip' -print)
+          if [ -n "$best" ]; then
+            echo "Usando zip: $best"
+            mkdir -p proj
+            unzip -q -o "$best" -d proj
+          fi
+          S="$(find . -path ./.git -prune -o -name settings.gradle.kts -print | head -n 1)"
+          if [ -z "$S" ]; then
+            lista=$(find . -path ./.git -prune -o -type f -print | head -40 | tr '\n' ' ')
+            echo "::error title=Projeto nao encontrado::Arquivos no repositorio: $lista"
+            exit 1
+          fi
+          DIR="$(dirname "$S")"
+          echo "Projeto em: $DIR"
+          echo "PROJ_DIR=$DIR" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.5
+      - name: Compilar APK
+        shell: bash
+        run: |
+          cd "$PROJ_DIR"
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Mostrar o erro
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            msg=$(grep -E -A8 "What went wrong|O que deu errado" build.log | head -14 | tr '\n' ' ')
+            echo "::error title=Erro do Gradle::$msg"
+            errs=$(grep -E "^e: " build.log | head -15 | tr '\n' ' ')
+            if [ -n "$errs" ]; then echo "::error title=Erros de Kotlin::$errs"; fi
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacroScreen-APK
+          path: "**/app/build/outputs/apk/debug/*.apk"
